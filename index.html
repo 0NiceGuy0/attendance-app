@@ -2414,6 +2414,11 @@ window.attAPI = (function(){
           if(reason && needsReason(it.status)) e.reason=reason;
           recs[date][s.id]=e; changed=true; res.result=prev? "overwritten" : "saved";
         }
+        if(opts.morning===false){
+          // 아침 점검 '미등교' 표시를 그대로 둔다: 출결 기록이 생겨도 자동 사전연락으로 바꾸지 않게 고정(문자 발송완료 기록 가능)
+          const m0=_morningRec(c.id, date, true);
+          if(m0.marks[s.id]==="absent"){ if(!m0.manual) m0.manual={}; m0.manual[s.id]=true; if(m0.auto) delete m0.auto[s.id]; changed=true; }
+        }
         if(opts.morning!==false){
           const m=morningRec(c.id, date, true);
           if(m.marks[s.id]!=="excused"){ m.marks[s.id]="excused"; delete m.sent[s.id]; changed=true; res.morning="사전연락 표시"; }
@@ -2433,6 +2438,10 @@ window.attAPI = (function(){
     markSent(student){
       const c=hc(), today=todayStr(), p=pick(c, student); if(p.error) return {result:"error", error:p.error};
       const m=morningRec(c.id, today, true);
+      // 출결 기록 때문에 자동으로 사전연락이 된 미등교 학생은 '미등교'로 되돌려 발송완료를 기록한다
+      if(m.marks[p.s.id]==="excused" && m.auto && m.auto[p.s.id]){
+        m.marks[p.s.id]="absent"; delete m.auto[p.s.id]; if(!m.manual) m.manual={}; m.manual[p.s.id]=true;
+      }
       if(m.marks[p.s.id]!=="absent") return {result:"error", error:"미등교 학생이 아님"};
       if(m.sent[p.s.id]) return {result:"unchanged"};
       m.sent[p.s.id]=Date.now(); save(); rerender(); return {result:"saved", id:p.s.id, name:p.s.name};
