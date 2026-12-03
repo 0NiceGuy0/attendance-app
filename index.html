@@ -1804,6 +1804,22 @@ const RNG_CATS=[
 ];
 const RNG_SUBS=[{k:"질",label:"질병"},{k:"미",label:"미인정"},{k:"기",label:"기타"},{k:"인",label:"인정"}];
 
+// 증빙 미제출 항목을 '연속된 등교일 + 같은 출결·사유' 단위로 묶음(체험학습·입원처럼 서류 한 장으로 끝나는 경우)
+// 연속 = 다음 평일(주말은 건너뜀). 공휴일이 끼면 묶음이 나뉠 수 있음.
+function nextWeekday(d){
+  const z=n=>String(n).padStart(2,"0"), x=new Date(d+"T00:00:00");
+  do{ x.setDate(x.getDate()+1); }while(x.getDay()===0||x.getDay()===6);
+  return x.getFullYear()+"-"+z(x.getMonth()+1)+"-"+z(x.getDate());
+}
+function groupNofile(items){
+  const out=[];
+  items.slice().sort((a,b)=>a.date<b.date?-1:1).forEach(e=>{
+    const g=out[out.length-1];
+    if(g && g.status===e.status && g.reason===(e.reason||"") && nextWeekday(g.to)===e.date){ g.to=e.date; g.dates.push(e.date); }
+    else out.push({from:e.date, to:e.date, status:e.status, reason:e.reason||"", dates:[e.date]});
+  });
+  return out;
+}
 document.getElementById("btnRange").onclick=()=>{
   const c=statClass();
   let f=document.getElementById("statFrom").value, t=document.getElementById("statTo").value;
@@ -1818,20 +1834,21 @@ document.getElementById("btnRange").onclick=()=>{
     Object.keys(rec).forEach(id=>{ if(!tally[id]) return;
       const status=rec[id].status, cat=categoryOf(status);
       if(cat!=="none"){ const k=subKey(status); if(k) tally[id][cat][k]++; }
-      if(rec[id].proof==="미제출") tally[id].nofileItems.push({date, status}); }); });
+      if(rec[id].proof==="미제출") tally[id].nofileItems.push({date, status, reason:rec[id].reason||""}); }); });
   const catTotal=cat=>RNG_SUBS.reduce((a,s)=>a+cat[s.k],0);
   const hasAny=x=>RNG_CATS.some(c2=>catTotal(x[c2.key])>0);
   const rows=c.students.filter(s=>hasAny(tally[s.id]))
     .sort((a,b)=>String(a.id).localeCompare(String(b.id),"ko",{numeric:true}));
   if(rows.length===0){ box.innerHTML='<div class="empty-msg">해당 기간에 출석 외 기록이 없습니다.</div>'; return; }
   function fmtMD(d){ const p=d.split("-"); return parseInt(p[1])+"/"+parseInt(p[2]); }
+  function fmtSpan(g){ return g.from===g.to? fmtMD(g.from) : fmtMD(g.from)+"~"+fmtMD(g.to); }
   function abbr(st){ return st.replace("출석인정","인정").replace("(체험학습)","(체험)").replace("(생결)","(생결)").replace("(면접)","(면접)"); }
   const catCells=(x,cls2)=>RNG_CATS.map(cat=>RNG_SUBS.map(s=>`<td class="${cat.cls}">${x[cat.key][s.k]||""}</td>`).join("")).join("");
 
   // 헤더(2행): 카테고리 colspan + 세부 유형
   let head='<tr><th rowspan="2">학번</th><th rowspan="2">학생명</th>';
   RNG_CATS.forEach(cat=>{ head+=`<th colspan="4" class="${cat.cls}">${cat.label}</th>`; });
-  head+='<th rowspan="2">증빙미제출<br>날짜</th><th rowspan="2"></th></tr>';
+  head+='<th rowspan="2">증빙미제출<br>(연속된 날은 1건)</th><th rowspan="2"></th></tr>';
   head+='<tr>';
   RNG_CATS.forEach(cat=>{ RNG_SUBS.forEach(s=>{ head+=`<th class="${cat.cls}">${s.label}</th>`; }); });
   head+='</tr>';
@@ -1842,15 +1859,27 @@ document.getElementById("btnRange").onclick=()=>{
   let sumNofile=0;
   rows.forEach(s=>{ const x=tally[s.id];
     RNG_CATS.forEach(cat=>RNG_SUBS.forEach(sb=>sum[cat.key][sb.k]+=x[cat.key][sb.k]));
-    sumNofile+=x.nofileItems.length;
-    const nofileTxt=x.nofileItems.map(e=>`${fmtMD(e.date)}(${abbr(e.status)})`).join(", ");
-    const nofileDisp=x.nofileItems.map(e=>`<span style="display:inline-block;background:#fef3c7;border:1px solid #f59e0b;border-radius:5px;padding:1px 5px;margin:1px 2px;font-size:11px;white-space:nowrap;">${fmtMD(e.date)}<span style="color:#92400e;">(${abbr(e.status)})</span></span>`).join("");
+    const groups=groupNofile(x.nofileItems);
+    sumNofile+=groups.length;
+    const nofileTxt=groups.map(g=>`${fmtSpan(g)}(${abbr(g.status)})`).join(", ");
+    const nofileDisp=groups.map(g=>`<button type="button" class="nofile-chip" data-sid="${esc(s.id)}" data-dates="${g.dates.join(",")}" title="눌러서 증빙 제출 처리" style="display:inline-block;background:#fef3c7;border:1px solid #f59e0b;border-radius:5px;padding:1px 5px;margin:1px 2px;font-size:11px;white-space:nowrap;cursor:pointer;font-family:inherit;color:inherit;">${fmtSpan(g)}<span style="color:#92400e;">(${abbr(g.status)})</span>${g.dates.length>1?`<b style="color:#b45309;"> ${g.dates.length}일</b>`:""}</button>`).join("");
     const copyBtn=x.nofileItems.length?`<button class="btn sec sm nofile-copy-btn" style="font-size:11px;padding:4px 10px;white-space:nowrap;" data-name="${esc(s.name)}" data-nofile="${esc(nofileTxt)}">📋</button>`:"";
     html+=`<tr><td>${s.id}</td><td class="name">${esc(s.name)}</td>${catCells(x)}<td style="text-align:left;white-space:normal;min-width:120px;">${nofileDisp}</td><td>${copyBtn}</td></tr>`; });
   const sumCells=RNG_CATS.map(cat=>RNG_SUBS.map(s=>`<td class="${cat.cls}">${sum[cat.key][s.k]||""}</td>`).join("")).join("");
   html+=`<tr style="font-weight:700;background:#f8fafc;"><td colspan="2">합계</td>${sumCells}<td>${sumNofile||""}</td><td></td></tr>`;
   html+='</table></div>';
   box.innerHTML=html;
+  // 증빙 묶음을 누르면 그 기간 전체를 '제출'로 처리
+  box.querySelectorAll(".nofile-chip").forEach(btn=>{
+    btn.onclick=()=>{
+      const dates=btn.dataset.dates.split(","), sid=btn.dataset.sid;
+      const st=c.students.find(x=>String(x.id)===sid);
+      const span=dates.length>1? `${fmtMD(dates[0])}~${fmtMD(dates[dates.length-1])} (${dates.length}일)` : fmtMD(dates[0]);
+      if(!confirm(`${st?st.name:sid} ${span} 증빙 서류를 제출 처리할까요?`)) return;
+      dates.forEach(d=>{ const r=(recs[d]||{})[sid]; if(r) r.proof="제출"; });
+      save(); renderAttendance(); document.getElementById("btnRange").click(); toast("증빙 제출 처리되었습니다");
+    };
+  });
   // 개인별 복사 버튼 이벤트
   box.querySelectorAll(".nofile-copy-btn").forEach(btn=>{
     btn.onclick=async()=>{
