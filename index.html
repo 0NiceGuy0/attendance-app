@@ -1981,8 +1981,14 @@ document.getElementById("btnRange").onclick=()=>{
       const st=c.students.find(x=>String(x.id)===sid);
       const span=dates.length>1? `${fmtMD(dates[0])}~${fmtMD(dates[dates.length-1])} (${dates.length}일)` : fmtMD(dates[0]);
       if(!confirm(`${st?st.name:sid} ${span} 증빙 서류를 제출 처리할까요?`)) return;
-      dates.forEach(d=>{ const r=(recs[d]||{})[sid]; if(r) r.proof="제출"; });
-      save(); renderAttendance(); document.getElementById("btnRange").click(); toast("증빙 제출 처리되었습니다");
+      // 집계표를 만든 뒤 동기화로 data가 통째로 바뀌었을 수 있으므로, 누른 시점의 기록을 다시 찾아 수정
+      const live=data.records[c.id]||{};
+      let n=0;
+      dates.forEach(d=>{ const day=live[d]||{}; const key=Object.keys(day).find(k=>String(k)===sid); const r=key!=null?day[key]:null;
+        if(r && r.proof==="미제출"){ r.proof="제출"; n++; } });
+      if(!n){ toast("이미 처리되었거나 기록을 찾지 못했습니다. 다시 집계합니다"); document.getElementById("btnRange").click(); return; }
+      save(); if(typeof pushRemoteNow==="function" && fbDb){ clearTimeout(pushTimer); pushRemoteNow(); }
+      renderAttendance(); document.getElementById("btnRange").click(); toast(`증빙 제출 처리되었습니다 (${n}일)`);
     };
   });
   // 개인별 복사 버튼 이벤트
