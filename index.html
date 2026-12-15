@@ -240,6 +240,13 @@
   .nofile-chip .st{color:#92400e;}
   .nofile-chip .days{color:#b45309;}
   .tbl-wrap{overflow-x:auto;}
+  .usage{margin:8px 0 4px;}
+  .usage .bar{height:8px; background:#e2e8f0; border-radius:99px; overflow:hidden;}
+  .usage .bar i{display:block; height:100%; background:var(--blue); border-radius:99px;}
+  .usage.warn .bar i{background:#f59e0b;} .usage.bad .bar i{background:var(--absent-b);}
+  .usage .nums{display:flex; justify-content:space-between; font-size:12px; color:var(--muted); margin-top:4px;}
+  .usage .nums b{color:var(--txt);}
+  .usage .parts{font-size:11.5px; color:var(--muted); margin-top:2px; line-height:1.5;}
   /* 기간별 집계: 학생(이름+학번) 열은 좌우로 밀어도 왼쪽에 고정 */
   table.rng2 .stk{position:sticky; left:0; z-index:2; background:#fff; box-shadow:inset -1px 0 0 var(--line), 3px 0 4px -2px rgba(15,23,42,.18);}
   table.rng2 th.stk{background:#f8fafc; z-index:3;}
@@ -471,6 +478,7 @@
     <div class="card">
       <div class="card-h"><h3>☁️ 클라우드 동기화</h3></div>
       <p class="hint top" id="syncStatus" style="font-weight:700;">상태: 오프라인 (이 기기에만 저장)</p>
+      <div class="usage" id="syncUsage"></div>
       <label for="syncCfg">Firebase 설정값 (콘솔에서 복사해 붙여넣기)</label>
       <textarea id="syncCfg" class="short" placeholder='{ "apiKey": "...", "authDomain": "...", "projectId": "...", "appId": "..." }'></textarea>
       <label for="syncCode">동기화 코드 (모든 기기에 같게 · 추측하기 어려운 값 권장)</label>
@@ -624,7 +632,25 @@ function normalizeData(d){
   if(typeof d.notify.school!=="string") d.notify.school=DEFAULT_SCHOOL;
   if(typeof d.notify.sendAt!=="string"||!/^\d{2}:\d{2}$/.test(d.notify.sendAt)) d.notify.sendAt=DEFAULT_SEND_AT;
   if(typeof d.notify.template!=="string"||!d.notify.template.trim()) d.notify.template=DEFAULT_TEMPLATE;
+  purgeOrphans(d);
   return d;
+}
+// 삭제된 교실에 딸린 기록(출결·진도·아침점검·복사 이력·시간표 지정) 정리. 지운 항목 수를 돌려줌
+// 초과근무·카톡 원문·확인서·문자 설정은 교실과 무관하므로 건드리지 않음
+function purgeOrphans(d){
+  if(!Array.isArray(d.classrooms) || d.classrooms.length===0) return 0;
+  const live=new Set(d.classrooms.map(c=>c.id));
+  let n=0;
+  ["records","progress","morning","copied"].forEach(k=>{
+    const o=d[k]; if(!o||typeof o!=="object") return;
+    Object.keys(o).forEach(cid=>{ if(!live.has(cid)){ delete o[cid]; n++; } });
+  });
+  if(d.timetable) Object.keys(d.timetable).forEach(dow=>{
+    const day=d.timetable[dow]||{};
+    Object.keys(day).forEach(pd=>{ if(!live.has(day[pd])){ delete day[pd]; n++; } });
+  });
+  if(d.homeroomId && !live.has(d.homeroomId)){ delete d.homeroomId; n++; }
+  return n;
 }
 
 /* ===== 교사 시간표 / 교시 시간 ===== */
@@ -746,9 +772,9 @@ document.getElementById("btnRenameClass").onclick=()=>{
 document.getElementById("btnDelClass").onclick=()=>{
   const c=curClass(); if(!c) return;
   if(data.classrooms.length<=1){ toast("교실은 최소 1개 필요합니다"); return; }
-  if(!confirm(`'${c.name}' 교실을 삭제할까요? 이 교실의 명단과 출결 기록이 모두 삭제됩니다.`)) return;
+  if(!confirm(`'${c.name}' 교실을 삭제할까요?\n\n함께 삭제: 학생 명단·자리 배치, 출결 기록, 진도 기록, 아침점검 기록, 복사 이력, 시간표의 이 반 지정\n그대로 유지: 초과근무, 카톡 원문, 다른 교실\n\n되돌릴 수 없습니다.`)) return;
   data.classrooms=data.classrooms.filter(x=>x.id!==c.id);
-  delete data.records[c.id];
+  purgeOrphans(data);
   data.currentId=data.classrooms[0].id;
   save(); fillClassSelects(); renderSettings(); toast("삭제되었습니다");
 };
@@ -1757,6 +1783,7 @@ document.getElementById("btnNtReset").onclick=()=>{
 /* ===== 설정 렌더 ===== */
 function renderSettings(){
   fillClassSelects();
+  renderUsage();
   const c=curClass();
   document.getElementById("setRoster").value=c.students.map(s=>s.id+" "+s.name).join("\n");
   swapSelIdx=null;
@@ -2523,6 +2550,40 @@ async function connectFirebase(showToast){
   }catch(e){ setSyncStatus("연결 실패"); if(showToast) toast("연결 실패: 설정값을 확인하세요"); }
 }
 function schedulePush(){ if(!fbDb||applyingRemote) return; clearTimeout(pushTimer); pushTimer=setTimeout(pushRemoteNow,700); }
+/* ===== 데이터 용량 =====
+   동기화는 데이터 전체를 Firestore 문서 1개에 저장 → 문서 한도 1MiB(1,048,576바이트)가 실제 한계 */
+const DOC_LIMIT=1048576;
+function byteLen(str){ return new Blob([str]).size; }
+function fmtBytes(b){ return b<1024? b+"B" : b<1048576? (b/1024).toFixed(b<10240?1:0)+"KB" : (b/1048576).toFixed(2)+"MB"; }
+function dataUsage(){
+  const total=byteLen(JSON.stringify(data))+2048; // 문자 대기열 등 부가 항목 여유분
+  const part=k=>byteLen(JSON.stringify(data[k]||{}));
+  return {total, records:part("records"), kakao:part("kakaoInputs"), progress:part("progress"), morning:part("morning")+part("copied")};
+}
+const KAKAO_KEEP_DAYS=30;
+function oldKakaoDates(){
+  const cut=new Date(); cut.setDate(cut.getDate()-KAKAO_KEEP_DAYS);
+  const z=n=>String(n).padStart(2,"0"), cs=cut.getFullYear()+"-"+z(cut.getMonth()+1)+"-"+z(cut.getDate());
+  return Object.keys(data.kakaoInputs||{}).filter(d=>d<cs);
+}
+function renderUsage(){
+  const box=document.getElementById("syncUsage"); if(!box) return;
+  const u=dataUsage(), pct=Math.min(100, u.total/DOC_LIMIT*100);
+  box.className="usage"+(pct>=90?" bad":pct>=70?" warn":"");
+  const old=oldKakaoDates();
+  box.innerHTML=`<div class="bar"><i style="width:${Math.max(1,pct).toFixed(1)}%"></i></div>`
+    +`<div class="nums"><span>사용량 <b>${fmtBytes(u.total)}</b> / 1MB (${pct.toFixed(pct<10?1:0)}%)</span><span>동기화 문서 한도 기준</span></div>`
+    +`<div class="parts">출결 ${fmtBytes(u.records)} · 카톡 원문 ${fmtBytes(u.kakao)} · 진도 ${fmtBytes(u.progress)} · 아침점검·복사 이력 ${fmtBytes(u.morning)}</div>`
+    +(pct>=70?`<p class="hint bad-txt" style="font-weight:700;">한도에 가까워지고 있습니다. 넘으면 동기화 저장이 실패합니다. 지난 카톡 원문이나 쓰지 않는 교실을 정리하세요.</p>`:"")
+    +(old.length?`<div class="actions"><button class="btn gray sm" id="btnKakaoPurge">${KAKAO_KEEP_DAYS}일 지난 카톡 원문 정리 (${old.length}일치)</button></div>`:"");
+  const b=document.getElementById("btnKakaoPurge");
+  if(b) b.onclick=()=>{
+    const ds=oldKakaoDates(); if(!ds.length) return;
+    if(!confirm(`${KAKAO_KEEP_DAYS}일보다 오래된 카톡 붙여넣기 원문 ${ds.length}일치를 지울까요?\n\n출결 기록은 그대로 남고, 붙여넣었던 대화 원문만 지워집니다. 되돌릴 수 없습니다.`)) return;
+    ds.forEach(d=>delete data.kakaoInputs[d]); save(); renderUsage(); toast("카톡 원문을 정리했습니다");
+  };
+}
+let usageWarned=false;
 function pushRemoteNow(){
   if(!fbDb||!fbFns||!syncCfg) return;
   const ref=fbFns.doc(fbDb,"attendance",syncCfg.syncCode);
@@ -2531,8 +2592,16 @@ function pushRemoteNow(){
     updatedAt:data.updatedAt||Date.now(),
     smsDate:todayStr(),
     smsQueue:buildSmsQueue()
-  }).catch(()=>{});
+  }).then(()=>{ if(syncFailed){ syncFailed=false; setSyncStatus("연결됨 ✓"); } })
+  .catch(err=>{
+    syncFailed=true;
+    const big=dataUsage().total>=DOC_LIMIT;
+    setSyncStatus(big? "저장 실패: 용량 한도(1MB) 초과 — 설정에서 정리하세요" : "저장 실패: "+((err&&(err.code||err.message))||"알 수 없는 오류"));
+    toast(big? "동기화 실패: 데이터가 1MB를 넘었습니다" : "동기화 저장에 실패했습니다");
+  });
+  if(!usageWarned && dataUsage().total>=DOC_LIMIT*0.9){ usageWarned=true; toast("동기화 데이터가 한도(1MB)의 90%를 넘었습니다. 설정에서 정리하세요"); }
 }
+let syncFailed=false;
 document.getElementById("btnSyncConnect").onclick=()=>{
   const cfgText=document.getElementById("syncCfg").value.trim();
   const code=document.getElementById("syncCode").value.trim();
